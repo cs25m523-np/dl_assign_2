@@ -1,7 +1,8 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from VGG import vgg16
+#from VGG import vgg16
+from torchvision.models import mobilenet_v2
 from dataloader import get_cifar10
 from utils import *
 
@@ -11,7 +12,8 @@ if __name__ == "__main__":
 
     train_loader,test_loader = get_cifar10(batchsize=128)
 
-    model = vgg16(num_classes=10, dropout=0.5)
+    #model = vgg16(num_classes=10, dropout=0.5)
+    model = mobilenet_v2(weights=None, num_classes=10)
     model.to(device)
 
     epochs = 300
