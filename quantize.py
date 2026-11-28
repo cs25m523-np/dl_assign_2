@@ -1,4 +1,5 @@
 # quant_nbit.py
+import math
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -36,7 +37,7 @@ def dequantize(q, scale, zp):
 class ActFakeQuant(nn.Module):
     """
     Per-tensor activation fake-quant with configurable bits.
-    Intended to be placed AFTER ReLU -> use unsigned=True.
+    Intended to be placed AFTER ReLU/ReLU6 -> use unsigned=True.
     """
     def __init__(self, n_bits=8, unsigned=True):
         super().__init__()
@@ -138,7 +139,7 @@ class QuantLinear(nn.Linear):
 def swap_to_quant_modules(model, weight_bits=8, act_bits=8, activations_unsigned=True):
     """
     - Replace every Conv2d/Linear with Quant* using weight_bits.
-    - Replace every ReLU with Sequential(ReLU, ActFakeQuant(act_bits)).
+    - Replace every ReLU/ReLU6 with activation followed by ActFakeQuant(act_bits).
     """
     for name, m in list(model.named_children()):
         swap_to_quant_modules(m, weight_bits, act_bits, activations_unsigned)
@@ -162,9 +163,14 @@ def swap_to_quant_modules(model, weight_bits=8, act_bits=8, activations_unsigned
                 q.bias.data.copy_(m.bias.data)
             setattr(model, name, q)
 
-        elif isinstance(m, nn.ReLU):
+        # Incremental MobileNetV2 support: it uses ReLU6 rather than ReLU.
+        elif isinstance(m, (nn.ReLU, nn.ReLU6)):
+            if isinstance(m, nn.ReLU6):
+                activation = nn.ReLU6(inplace=getattr(m, "inplace", False))
+            else:
+                activation = nn.ReLU(inplace=getattr(m, "inplace", False))
             seq = nn.Sequential(OrderedDict([
-                ("relu", nn.ReLU(inplace=getattr(m, "inplace", False))),
+                ("relu", activation),
                 ("aq", ActFakeQuant(n_bits=act_bits, unsigned=activations_unsigned)),
             ]))
             setattr(model, name, seq)
@@ -174,12 +180,8 @@ def freeze_all_quant(model):
     Freeze weights and activations (finalize scales/ZPs) after calibration.
     """
     for mod in model.modules():
-        if isinstance(mod, (QuantConv2d, QuantLinear)):
+        if isinstance(mod, (QuantConv2d, QuantLinear, ActFakeQuant)):
             mod.freeze()
-        if isinstance(mod, nn.Sequential):
-            for sub in mod.modules():
-                if isinstance(sub, ActFakeQuant):
-                    sub.freeze()
 
 def model_size_bytes_fp32(model):
     """Total size of all parameters if stored as FP32 (4 bytes each)."""
@@ -188,22 +190,54 @@ def model_size_bytes_fp32(model):
         total += p.numel() * 4
     return total
 
-def model_size_bytes_quant(model, weight_bits=8):
-    """Total size if all weights were stored as intN, biases stay FP32."""
+def quantization_metadata_bytes(model):
+    """Storage for per-layer FP32 scales and zero points used at inference."""
     total = 0
-    for name, p in model.named_parameters():
-        if "weight" in name:
-            total += p.numel() * weight_bits // 8  # intN
-        elif "bias" in name:
-            total += p.numel() * 4                 # keep biases FP32
+    for mod in model.modules():
+        if isinstance(mod, (QuantConv2d, QuantLinear)):
+            total += mod.w_scale.numel() * mod.w_scale.element_size()
+            total += mod.w_zp.numel() * mod.w_zp.element_size()
+        elif isinstance(mod, ActFakeQuant):
+            total += mod.scale.numel() * mod.scale.element_size()
+            total += mod.zp.numel() * mod.zp.element_size()
     return total
 
-def print_compression(model, weight_bits=8):
+def model_size_bytes_quant(model, weight_bits=8):
+    """Estimated parameter size plus scale/zero-point metadata.
+
+    Only weights inside QuantConv2d/QuantLinear use weight_bits; BatchNorm
+    weights, biases, and other parameters stay FP32. Scale and zero-point
+    buffers are included as FP32 metadata. Activation values themselves are
+    temporary runtime data and are not part of the saved model size.
+    """
+    quantized_weights = set()
+    for module_name, mod in model.named_modules():
+        if isinstance(mod, (QuantConv2d, QuantLinear)):
+            quantized_weights.add(f"{module_name}.weight" if module_name else "weight")
+
+    total = 0
+    for name, p in model.named_parameters():
+        if name in quantized_weights:
+            total += math.ceil(p.numel() * weight_bits / 8)
+        else:
+            total += p.numel() * 4
+    total += quantization_metadata_bytes(model)
+    return total
+
+def print_compression(model, weight_bits=8, act_bits=8):
     fp32_size = model_size_bytes_fp32(model)
+    metadata_size = quantization_metadata_bytes(model)
     quant_size = model_size_bytes_quant(model, weight_bits)
     ratio = fp32_size / max(quant_size, 1)
+    activation_ratio = 32.0 / act_bits
+
     print("=== Compression Summary ===")
-    print(f"FP32 model size:   {fp32_size/1024/1024:.2f} MB")
-    print(f"Quantized size:    {quant_size/1024/1024:.2f} MB (weights={weight_bits}-bit)")
-    print(f"Compression ratio: {ratio:.2f}x")
+    print(f"FP32 parameter size: {fp32_size/1024/1024:.2f} MB")
+    print(f"Estimated quantized size: {quant_size/1024/1024:.2f} MB")
+    print(f"Quantization metadata: {metadata_size} bytes (FP32 scales/zero points)")
+    print(f"Weight precision: {weight_bits}-bit (estimated {ratio:.2f}x parameter compression incl. metadata)")
+    print(f"Activation precision: {act_bits}-bit (theoretical {activation_ratio:.2f}x payload reduction)")
+    print("Activation payload is temporary runtime memory, not saved model-file size.")
     print("===========================")
+
+
