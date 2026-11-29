@@ -1,25 +1,28 @@
 # 📦 MobileNet-v2 Quantization Assignment  
 
 ---
-
 ## 📚 Background  
-This repository contains the basic code to perform **Quantization** on the **VGG16** architecture trained on the **CIFAR-10** dataset.  
-You can change the **quantization bits** of both the **weights** and **activations**, and evaluate model performance **before** and **after** quantization.  
-
+This repository contains the basic code to perform **Quantization** on the **MobilenetV2** architecture trained on the **CIFAR-10** dataset.  
+You can change the **quantization bits** of both the **weights** and **activations**, and evaluate model performance **before** and **after** quantization. 
 ---
 
 ## ▶️ Example Usage  
 
-To perform **8-bit Quantization**, run:  
+To perform **n-bit Quantization**, run:  
 
 ```bash
-python test.py --weight_quant_bits 8 --activation_quant_bits 8
+for w in 2 4 8; do
+ for a in 2 4 8; do
+   python test.py --weight_quant_bits $w --activation_quant_bits $a
+ done
+done
 ```
 📝 Assignment Tasks
 
 ✅ Task 1: Train MobileNet-v2
 
   - Train MobileNet-v2 on the CIFAR-10 / CIFAR-100 dataset.
+  - python main.py
   
 ✅ Task 2: Custom Quantization Implementation
 
