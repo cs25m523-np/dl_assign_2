@@ -3,7 +3,7 @@
 ---
 ## 📚 Background  
 This repository contains the basic code to perform **Quantization** on the **MobilenetV2** architecture trained on the **CIFAR-10** dataset.  
-You can change the **quantization bits** of both the **weights** and **activations**, and evaluate model performance **before** and **after** quantization. 
+**quantization bits** of both the **weights** and **activations** are cross combined for 8 combinations, and model performance **before** and **after** quantization is evaluated. 
 ---
 
 ## ▶️ Example Usage  
